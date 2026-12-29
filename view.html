@@ -64,3 +64,16 @@ window.onmousemove=e=>{
 rv.style.cursor='ew-resize';
 rs.style.height='60px';
 </script>
+<script>
+const OldMR=window.MediaRecorder;
+window.MediaRecorder=function(s,o){return new OldMR(s,{videoBitsPerSecond:1200000})};
+let lastSeek=0;
+window.onmousemove=e=>{
+ if(!drag)return;
+ let now=Date.now();
+ if(now-lastSeek<90)return;
+ lastSeek=now;
+ rv.currentTime=Math.max(0,Math.min(dur||9999,rv.currentTime+(e.clientX-lx)*0.01));
+ lx=e.clientX;
+};
+</script>
