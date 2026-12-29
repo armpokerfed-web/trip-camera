@@ -1,93 +1,124 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRIP View</title><style>body{background:#000;color:#fff;text-align:center;font-family:Arial}video{width:95%;max-height:80vh}button{font-size:20px;padding:12px 25px;margin:10px}</style></head><body><h2>TRIP — ПРОСМОТР</h2><button id="connectBtn">▶ ПОДКЛЮЧИТЬСЯ</button><button id="recBtn">● ЗАПИСЬ</button><div id="status">Нажми Подключиться</div><video id="remoteVideo" autoplay playsinline controls></video><script type="module">
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRIP View</title>
+<style>
+body{background:#000;color:#fff;text-align:center;font-family:Arial}
+#videoContainer{position:relative;width:95%;margin:auto}
+video{width:100%;max-height:80vh;background:#000}
+#replayVideo{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none}
+button{font-size:20px;padding:12px 25px;margin:10px}
+</style></head><body>
+<h2>TRIP — ПРОСМОТР</h2>
+<button id="connectBtn">▶ ПОДКЛЮЧИТЬСЯ</button><button id="recBtn">● ЗАПИСЬ / СКАЧАТЬ</button>
+<div id="status">Нажми Подключиться</div>
+<div id="videoContainer"><video id="remoteVideo" autoplay playsinline controls></video><video id="replayVideo" playsinline></video></div>
+<div id="dvrControls">
+<button data-seek="-30">-30</button><button data-seek="-10">-10</button><button data-seek="-5">-5</button>
+<button id="pauseBtn">⏸ Пауза / ▶</button>
+<button data-speed="0.25">0.25x</button><button data-speed="0.5">0.5x</button><button data-speed="1">1x</button>
+<button data-frame="-1">◀ кадр</button><button data-frame="1">кадр ▶</button><button id="liveBtn">LIVE</button>
+</div>
+<script type="module">
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm'
 const supabase=createClient('https://qcqztumhdiybjbuchcbj.supabase.co','sb_publishable_qjAVKykDqgD2fkLdnUM8uQ_T6CBdLEA')
 const channel=supabase.channel('webrtc-room-1');let pc,recorder,chunks=[]
-const video=document.getElementById('remoteVideo');const status=t=>document.getElementById('status').textContent=t
-channel.on('broadcast',{event:'camera-ready'},()=>{channel.send({type:'broadcast',event:'viewer-ready',payload:{}})}).on('broadcast',{event:'offer'},async({payload})=>{if(pc)pc.close();pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.ontrack=e=>{video.srcObject=e.streams[0];status('✅ Видео идёт')};pc.onicecandidate=e=>{if(e.candidate)channel.send({type:'broadcast',event:'ice-viewer',payload:e.candidate})};await pc.setRemoteDescription(payload);const answer=await pc.createAnswer();await pc.setLocalDescription(answer);channel.send({type:'broadcast',event:'answer',payload:answer})}).on('broadcast',{event:'ice-camera'},async({payload})=>{if(pc)try{await pc.addIceCandidate(payload)}catch(e){}}).subscribe()
+const video=document.getElementById('remoteVideo'),replay=document.getElementById('replayVideo')
+const status=t=>document.getElementById('status').textContent=t
+let dvrRecorder,mediaSource,sourceBuffer,dvrUrl,dvrStream,dvrTracks,queue=[],reading=false,generation=0,replaying=false,liveMuted=false
+const windowSeconds=300
+
+function live(){
+  replay.pause();replay.style.display='none'
+  if(replaying)video.muted=liveMuted
+  replaying=false
+}
+function stopDvr(){
+  generation++;live()
+  if(dvrRecorder&&dvrRecorder.state!=='inactive')dvrRecorder.stop()
+  dvrRecorder=null;dvrStream=null;dvrTracks=null;mediaSource=null;sourceBuffer=null;queue=[];reading=false
+  replay.removeAttribute('src');replay.load()
+  if(dvrUrl)URL.revokeObjectURL(dvrUrl)
+  dvrUrl=null
+}
+function dvrError(){
+  stopDvr();status('DVR недоступен в этом браузере; прямой эфир продолжается')
+}
+function pumpDvr(){
+  if(!sourceBuffer||sourceBuffer.updating||reading||!mediaSource||mediaSource.readyState!=='open')return
+  const ranges=sourceBuffer.buffered
+  if(ranges.length&&ranges.end(ranges.length-1)-ranges.start(0)>windowSeconds){
+    try{sourceBuffer.remove(ranges.start(0),ranges.end(ranges.length-1)-windowSeconds)}catch(e){dvrError()}
+    return
+  }
+  if(!queue.length)return
+  const blob=queue.shift(),currentGeneration=generation
+  reading=true
+  blob.arrayBuffer().then(data=>{
+    if(currentGeneration!==generation)return
+    reading=false
+    try{sourceBuffer.appendBuffer(data)}catch(e){dvrError()}
+  }).catch(()=>{if(currentGeneration===generation)dvrError()})
+}
+function startDvr(stream){
+  const tracks=stream.getTracks().map(track=>track.id).sort().join(',')
+  if(dvrStream===stream&&dvrTracks===tracks)return
+  stopDvr();dvrStream=stream;dvrTracks=tracks
+  if(!window.MediaRecorder||!window.MediaSource){dvrError();return}
+  const types=stream.getAudioTracks().length
+    ? ['video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus','video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4']
+    : ['video/webm;codecs=vp8','video/webm;codecs=vp9','video/mp4;codecs=avc1.42E01E','video/mp4']
+  const mimeType=types
+    .find(type=>MediaRecorder.isTypeSupported(type)&&MediaSource.isTypeSupported(type))
+  if(!mimeType){dvrError();return}
+  const currentGeneration=generation
+  mediaSource=new MediaSource();dvrUrl=URL.createObjectURL(mediaSource);replay.src=dvrUrl
+  mediaSource.addEventListener('sourceopen',()=>{
+    if(currentGeneration!==generation)return
+    try{
+      sourceBuffer=mediaSource.addSourceBuffer(mimeType)
+      sourceBuffer.addEventListener('updateend',()=>{
+        if(currentGeneration!==generation)return
+        if(replaying&&sourceBuffer.buffered.length&&replay.currentTime<sourceBuffer.buffered.start(0))replay.currentTime=sourceBuffer.buffered.start(0)
+        pumpDvr()
+      })
+      sourceBuffer.addEventListener('error',()=>{if(currentGeneration===generation)dvrError()})
+      dvrRecorder=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:1200000,videoKeyFrameIntervalDuration:1000})
+      dvrRecorder.ondataavailable=e=>{
+        if(currentGeneration!==generation||!e.data.size)return
+        queue.push(e.data)
+        if(queue.length>windowSeconds){dvrError();return}
+        pumpDvr()
+      }
+      dvrRecorder.onerror=()=>{if(currentGeneration===generation)dvrError()}
+      dvrRecorder.start(1000)
+    }catch(e){dvrError()}
+  },{once:true})
+}
+function showReplay(offset=0){
+  if(!sourceBuffer||!sourceBuffer.buffered.length){status('DVR ещё не готов');return false}
+  const ranges=sourceBuffer.buffered,start=ranges.start(0),end=ranges.end(ranges.length-1)
+  const target=Math.max(start,Math.min(end-0.01,(replaying?replay.currentTime:end)+offset))
+  if(!replaying){liveMuted=video.muted;video.muted=true;replaying=true;replay.style.display='block'}
+  replay.currentTime=target
+  return true
+}
+function playReplay(){replay.play().catch(()=>status('Нажми воспроизведение ещё раз'))}
+document.getElementById('dvrControls').onclick=e=>{
+  const button=e.target.closest('button');if(!button)return
+  if(button.id==='liveBtn'){live();return}
+  if(button.dataset.seek){if(showReplay(Number(button.dataset.seek)))playReplay();return}
+  if(button.id==='pauseBtn'){
+    if(!replaying){if(showReplay())replay.pause()}
+    else if(replay.paused)playReplay();else replay.pause()
+    return
+  }
+  if(button.dataset.speed){if(showReplay()){replay.playbackRate=Number(button.dataset.speed);playReplay()}return}
+  if(button.dataset.frame&&showReplay()){
+    replay.pause()
+    const fps=dvrStream?.getVideoTracks()[0]?.getSettings().frameRate||30
+    showReplay(Number(button.dataset.frame)/fps)
+  }
+}
+channel.on('broadcast',{event:'camera-ready'},()=>{channel.send({type:'broadcast',event:'viewer-ready',payload:{}})}).on('broadcast',{event:'offer'},async({payload})=>{if(pc)pc.close();pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.ontrack=e=>{video.srcObject=e.streams[0];status('✅ Видео идёт');startDvr(e.streams[0])};pc.onicecandidate=e=>{if(e.candidate)channel.send({type:'broadcast',event:'ice-viewer',payload:e.candidate})};await pc.setRemoteDescription(payload);const answer=await pc.createAnswer();await pc.setLocalDescription(answer);channel.send({type:'broadcast',event:'answer',payload:answer})}).on('broadcast',{event:'ice-camera'},async({payload})=>{if(pc)try{await pc.addIceCandidate(payload)}catch(e){}}).subscribe()
 document.getElementById('connectBtn').onclick=()=>{status('Жду телефон...');channel.send({type:'broadcast',event:'viewer-ready',payload:{}})}
-document.getElementById('recBtn').onclick=e=>{if(recorder&&recorder.state==='recording'){recorder.stop();return}if(!video.srcObject){status('Сначала подключи видео');return}chunks=[];recorder=new MediaRecorder(video.srcObject);recorder.ondataavailable=ev=>chunks.push(ev.data);recorder.onstop=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(chunks,{type:'video/webm'}));a.download='trip-'+new Date().toISOString().slice(0,19)+'.webm';a.click();e.target.textContent='● ЗАПИСЬ';status('✅ Видео сохранено')};recorder.start();e.target.textContent='■ СТОП';status('🔴 Идёт запись')}
+document.getElementById('recBtn').onclick=e=>{if(recorder){if(recorder.state==='recording')recorder.stop();return}if(!video.srcObject){status('Сначала подключи видео');return}try{chunks=[];recorder=new MediaRecorder(video.srcObject);recorder.ondataavailable=ev=>chunks.push(ev.data);recorder.onstop=()=>{const a=document.createElement('a'),url=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType}));a.href=url;a.download='trip-'+new Date().toISOString().slice(0,19)+(recorder.mimeType.includes('mp4')?'.mp4':'.webm');a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);recorder=null;e.target.textContent='● ЗАПИСЬ / СКАЧАТЬ';status('✅ Видео сохранено')};recorder.start();e.target.textContent='■ СТОП / СКАЧАТЬ';status('🔴 Идёт запись')}catch(err){recorder=null;status('Запись недоступна в этом браузере')}}
 </script></body></html>
-<div id="rp" style="display:none;position:fixed;inset:0;background:#000;z-index:9999;color:#fff;font-family:sans-serif">
-<video id="rv" style="width:100%;height:78%;object-fit:contain;background:#000"></video>
-<input id="rs" type="range" min="0" max="1000" value="0" style="width:96%;height:40px;margin:0 2%">
-<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap">
-<button onclick="rk(-10)" style="font-size:22px;padding:14px">⏪ -10</button>
-<button onclick="rk(-1)" style="font-size:22px;padding:14px">◀ -1</button>
-<button onclick="rv.pause()" style="font-size:22px;padding:14px">⏸ СТОП</button>
-<button onclick="rv.play()" style="font-size:22px;padding:14px">▶ ПУСК</button>
-<button onclick="rk(1)" style="font-size:22px;padding:14px">+1 ▶</button>
-<button onclick="rk(10)" style="font-size:22px;padding:14px">+10 ⏩</button>
-<button onclick="rv.playbackRate=.25;rv.play()" style="font-size:22px;padding:14px">🐌 0.25</button>
-<button onclick="rv.playbackRate=.5;rv.play()" style="font-size:22px;padding:14px">🐢 0.5</button>
-<button onclick="rv.playbackRate=1;rv.play()" style="font-size:22px;padding:14px">▶ 1.0</button>
-<button onclick="rp.style.display='none';rv.pause()" style="font-size:22px;padding:14px;background:#c9a227">✕ ЖИВОЕ ВИДЕО</button>
-</div></div>
-<script>
-let mr,ch=[],rec=false;
-const rv=document.getElementById('rv'),rp=document.getElementById('rp'),rs=document.getElementById('rs');
-function rk(s){rv.currentTime=Math.max(0,rv.currentTime+s)}
-rv.ontimeupdate=()=>{if(isFinite(rv.duration)&&rv.duration)rs.value=rv.currentTime/rv.duration*1000};
-rs.oninput=()=>{if(isFinite(rv.duration))rv.currentTime=rs.value/1000*rv.duration};
-document.addEventListener('click',e=>{
- if(e.target.id!='recBtn')return;
- e.stopPropagation();e.preventDefault();
- const v=document.querySelector('video');
- if(!rec){
-   if(!v||!v.srcObject){alert('Сначала подключи камеру');return}
-   ch=[];mr=new MediaRecorder(v.srcObject);
-   mr.ondataavailable=x=>ch.push(x.data);
-   mr.onstop=()=>{
-     rv.src=URL.createObjectURL(new Blob(ch,{type:mr.mimeType}));
-     rp.style.display='block';
-     rv.onloadedmetadata=()=>{if(!isFinite(rv.duration)){rv.currentTime=1e7;rv.ontimeupdate=()=>{rv.ontimeupdate=()=>{if(isFinite(rv.duration)&&rv.duration)rs.value=rv.currentTime/rv.duration*1000};rv.currentTime=0;rv.play()}}else rv.play()};
-   };
-   mr.start(500);rec=true;e.target.textContent='⏹ СТОП ЗАПИСЬ';
- }else{mr.stop();rec=false;e.target.textContent='🔴 ЗАПИСЬ'}
-},true);
-</script>
-<script>
-let t0=0,dur=0,drag=false,lx=0;
-document.addEventListener('click',e=>{
- if(e.target.id!='recBtn')return;
- if(!t0)t0=Date.now();
- else{dur=(Date.now()-t0)/1000;t0=0}
-},true);
-rs.oninput=()=>{rv.pause();if(dur)rv.currentTime=rs.value/1000*dur};
-setInterval(()=>{if(dur&&!drag)rs.value=rv.currentTime/dur*1000},200);
-rv.onmousedown=e=>{drag=true;lx=e.clientX;rv.pause()};
-window.onmouseup=()=>drag=false;
-window.onmousemove=e=>{
- if(!drag)return;
- rv.currentTime=Math.max(0,Math.min(dur||9999,rv.currentTime+(e.clientX-lx)*0.02));
- lx=e.clientX;
-};
-rv.style.cursor='ew-resize';
-rs.style.height='60px';
-</script>
-<script>
-const OldMR=window.MediaRecorder;
-window.MediaRecorder=function(s,o){return new OldMR(s,{videoBitsPerSecond:1200000})};
-let lastSeek=0;
-window.onmousemove=e=>{
- if(!drag)return;
- let now=Date.now();
- if(now-lastSeek<90)return;
- lastSeek=now;
- rv.currentTime=Math.max(0,Math.min(dur||9999,rv.currentTime+(e.clientX-lx)*0.01));
- lx=e.clientX;
-};
-</script>
-<script>
-document.addEventListener('keydown',e=>{
- if(document.getElementById('rp').style.display=='none')return;
- if(e.key=='ArrowLeft'){e.preventDefault();rv.pause();rv.currentTime=Math.max(0,rv.currentTime-1)}
- if(e.key=='ArrowRight'){e.preventDefault();rv.pause();rv.currentTime=Math.min(dur||9999,rv.currentTime+1)}
- if(e.key==' '){e.preventDefault();rv.paused?rv.play():rv.pause()}
-});
-</script>
-<script>
-document.querySelectorAll('#rp button').forEach(b=>{
- if(['-10','-1','+1','+10','0.25','0.5','1.0'].includes(b.textContent.trim()))
-  b.style.display='none';
-});
-</script>
