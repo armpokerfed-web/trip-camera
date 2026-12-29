@@ -45,3 +45,22 @@ document.addEventListener('click',e=>{
  }else{mr.stop();rec=false;e.target.textContent='🔴 ЗАПИСЬ'}
 },true);
 </script>
+<script>
+let t0=0,dur=0,drag=false,lx=0;
+document.addEventListener('click',e=>{
+ if(e.target.id!='recBtn')return;
+ if(!t0)t0=Date.now();
+ else{dur=(Date.now()-t0)/1000;t0=0}
+},true);
+rs.oninput=()=>{rv.pause();if(dur)rv.currentTime=rs.value/1000*dur};
+setInterval(()=>{if(dur&&!drag)rs.value=rv.currentTime/dur*1000},200);
+rv.onmousedown=e=>{drag=true;lx=e.clientX;rv.pause()};
+window.onmouseup=()=>drag=false;
+window.onmousemove=e=>{
+ if(!drag)return;
+ rv.currentTime=Math.max(0,Math.min(dur||9999,rv.currentTime+(e.clientX-lx)*0.02));
+ lx=e.clientX;
+};
+rv.style.cursor='ew-resize';
+rs.style.height='60px';
+</script>
