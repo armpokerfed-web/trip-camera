@@ -77,3 +77,11 @@ window.onmousemove=e=>{
  lx=e.clientX;
 };
 </script>
+<script>
+document.addEventListener('keydown',e=>{
+ if(document.getElementById('rp').style.display=='none')return;
+ if(e.key=='ArrowLeft'){e.preventDefault();rv.pause();rv.currentTime=Math.max(0,rv.currentTime-1)}
+ if(e.key=='ArrowRight'){e.preventDefault();rv.pause();rv.currentTime=Math.min(dur||9999,rv.currentTime+1)}
+ if(e.key==' '){e.preventDefault();rv.paused?rv.play():rv.pause()}
+});
+</script>
