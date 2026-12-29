@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TRIP PLAYER</title>
+<style>body{margin:0;background:#000;color:#fff;font-family:Arial;text-align:center}video{width:100%;max-height:62vh;background:#111}button{font-size:20px;padding:14px 16px;margin:5px;border:0;border-radius:12px;background:#fff;font-weight:bold}.big{background:#c9a227}input{font-size:18px;margin:10px;color:#fff}#time{font-size:20px;margin:8px}</style>
+</head><body>
+<h2>TRIP PLAYER</h2>
+<input type="file" id="file" accept="video/*">
+<video id="v" playsinline></video>
+<div id="time">0:00 / 0:00</div>
+<button onclick="seek(-10)">◀◀ -10</button><button onclick="seek(-5)">◀ -5</button>
+<button class="big" onclick="playPause()">⏸ / ▶</button>
+<button onclick="seek(5)">+5 ▶</button><button onclick="seek(10)">+10 ▶▶</button><br>
+<button onclick="speed(0.25)">0.25x</button><button onclick="speed(0.5)">0.5x</button>
+<button onclick="speed(1)">1x</button>
+<button onclick="frame(-1)">◀ кадр</button><button onclick="frame(1)">кадр ▶</button>
+<script>
+const v=document.getElementById('v');
+document.getElementById('file').onchange=e=>{v.src=URL.createObjectURL(e.target.files[0]);v.play();};
+function playPause(){v.paused?v.play():v.pause();}
+function seek(s){v.currentTime=Math.max(0,v.currentTime+s);}
+function speed(s){v.playbackRate=s;v.play();}
+function frame(d){v.pause();v.currentTime+=d/15;}
+function fmt(t){if(!t)return'0:00';t=Math.floor(t);return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');}
+v.ontimeupdate=()=>{document.getElementById('time').textContent=fmt(v.currentTime)+' / '+fmt(v.duration);};
+</script></body></html>
