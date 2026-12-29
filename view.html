@@ -85,3 +85,9 @@ document.addEventListener('keydown',e=>{
  if(e.key==' '){e.preventDefault();rv.paused?rv.play():rv.pause()}
 });
 </script>
+<script>
+document.querySelectorAll('#rp button').forEach(b=>{
+ if(['-10','-1','+1','+10','0.25','0.5','1.0'].includes(b.textContent.trim()))
+  b.style.display='none';
+});
+</script>
