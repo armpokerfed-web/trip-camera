@@ -1,0 +1,279 @@
+ <!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Trip Camera</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #fff; font-family: -apple-system, sans-serif; }
+  #status { position: fixed; top: 0; left: 0; right: 0; padding: 10px 12px; padding-top: calc(10px + env(safe-area-inset-top)); background: #1a1a1a; color: #ffd54a; font-size: 15px; z-index: 5; word-break: break-word; }
+  #panel { padding: 56px 12px 12px; max-height: 100vh; overflow-y: auto; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
+  button, textarea { font-size: 16px; padding: 12px; margin: 4px 0 10px; width: 100%; border-radius: 8px; border: none; }
+  button { background: #2a6cf0; color: #fff; }
+  button.secondary { background: #444; }
+  textarea { height: 90px; background: #111; color: #0f0; font-family: monospace; font-size: 12px; }
+  .hidden { display: none !important; }
+  #controls { position: fixed; bottom: 0; left: 0; right: 0; padding: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); background: rgba(0,0,0,.6); display: flex; gap: 6px; z-index: 5; }
+  #controls button { margin: 0; padding: 12px 4px; font-size: 14px; flex: 1; }
+  #mainBtns { position: relative; z-index: 3; }
+  .label { font-size: 15px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div id="status">Выбери режим</div>
+<video id="video" autoplay playsinline></video>
+
+<div id="panel">
+  <div id="mainBtns">
+    <button id="modeCam">📷 Я камера (передаю)</button>
+    <button id="modeView">🖥 Я монитор (смотрю)</button>
+  </div>
+
+  <div id="camUI" class="hidden">
+    <div class="label">1. Нажми «Старт камеры»</div>
+    <button id="startCam">Старт камеры</button>
+    <div class="label">2. Нажми «Создать приглашение» и отправь код на второй телефон</div>
+    <button id="makeOffer">Создать приглашение</button>
+    <textarea id="camOut" readonly placeholder="Код приглашения появится здесь"></textarea>
+    <button class="secondary" id="copyOut">Скопировать код</button>
+    <div class="label">3. Вставь код ответа с монитора и нажми «Подключить»</div>
+    <textarea id="camIn" placeholder="Код ответа"></textarea>
+    <button id="acceptAnswer">Подключить</button>
+  </div>
+
+  <div id="viewUI" class="hidden">
+    <div class="label">1. Вставь код приглашения с камеры</div>
+    <textarea id="viewIn" placeholder="Код приглашения"></textarea>
+    <button id="makeAnswer">Создать ответ</button>
+    <textarea id="viewOut" readonly placeholder="Код ответа появится здесь"></textarea>
+    <button class="secondary" id="copyAns">Скопировать код ответа</button>
+  </div>
+</div>
+
+<div id="controls" class="hidden">
+  <button id="back10">⏪10с</button>
+  <button id="pause">⏸</button>
+  <button id="fwd10">10с⏩</button>
+  <button id="speed">1x</button>
+  <button id="live">● Эфир</button>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const statusEl = document.getElementById('status');
+const setStatus = t => statusEl.textContent = t;
+
+if (!window.isSecureContext || !navigator.mediaDevices) {
+  setStatus('Открой страницу по HTTPS-ссылке (GitHub Pages) в Safari. Во встроенном просмотрщике камера не работает.');
+}
+
+const RTC_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+function waitForIce(pc) {
+  return new Promise(resolve => {
+    if (pc.iceGatheringState === 'complete') return resolve();
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') resolve();
+    });
+  });
+}
+const encodeSignal = d => btoa(unescape(encodeURIComponent(JSON.stringify(d))));
+const decodeSignal = s => JSON.parse(decodeURIComponent(escape(atob(s.trim()))));
+
+async function tuneSender(pc) {
+  try {
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== 'video') continue;
+      const p = sender.getParameters();
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = 8000000;
+      p.encodings[0].maxFramerate = 30;
+      p.degradationPreference = 'maintain-resolution';
+      await sender.setParameters(p);
+    }
+  } catch (e) {
+    console.warn('Битрейт не применён:', e);
+  }
+}
+
+// ================== КАМЕРА ==================
+let camStream = null, camPc = null;
+
+document.getElementById('startCam').onclick = async () => {
+  try {
+    setStatus('Запрашиваю камеру...');
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+      audio: true
+    });
+    video.srcObject = camStream;
+    video.muted = true;
+    setStatus('Камера включена. Теперь создай приглашение.');
+  } catch (e) {
+    setStatus('Камера не запустилась: ' + e.name + ' — ' + e.message);
+  }
+};
+
+document.getElementById('makeOffer').onclick = async () => {
+  try {
+    if (!camStream) return setStatus('Сначала нажми «Старт камеры»');
+    setStatus('Создаю приглашение...');
+    camPc = new RTCPeerConnection(RTC_CONFIG);
+    camStream.getTracks().forEach(t => camPc.addTrack(t, camStream));
+    await camPc.setLocalDescription(await camPc.createOffer());
+    await waitForIce(camPc);
+    await tuneSender(camPc);
+    document.getElementById('camOut').value = encodeSignal(camPc.localDescription);
+    setStatus('Код готов. Скопируй и отправь на монитор.');
+  } catch (e) {
+    setStatus('Ошибка приглашения: ' + e.message);
+  }
+};
+
+document.getElementById('copyOut').onclick = async () => {
+  const v = document.getElementById('camOut').value;
+  try { await navigator.clipboard.writeText(v); setStatus('Скопировано'); }
+  catch { document.getElementById('camOut').select(); setStatus('Выдели текст и скопируй вручную'); }
+};
+
+document.getElementById('acceptAnswer').onclick = async () => {
+  try {
+    if (!camPc) return setStatus('Сначала создай приглашение');
+    const answer = decodeSignal(document.getElementById('camIn').value);
+    await camPc.setRemoteDescription(answer);
+    setStatus('Подключаюсь...');
+  } catch (e) {
+    setStatus('Неверный код ответа: ' + e.message);
+  }
+};
+
+// ================== МОНИТОР + DVR ==================
+let viewPc = null, viewStream = null;
+const SEG_MS = 5000;
+const DVR_WINDOW_MS = 5 * 60000;
+let segs = [];
+let recording = false;
+let offsetMs = 0, speed = 1;
+let playQueue = null;
+
+document.getElementById('makeAnswer').onclick = async () => {
+  try {
+    const offer = decodeSignal(document.getElementById('viewIn').value);
+    viewPc = new RTCPeerConnection(RTC_CONFIG);
+    viewPc.ontrack = e => {
+      if (viewStream) return;
+      viewStream = e.streams[0];
+      video.srcObject = viewStream;
+      video.muted = false;
+      video.play().catch(() => {});
+      document.getElementById('controls').classList.remove('hidden');
+      startRecording(viewStream);
+      setStatus('Принимаю видео ✅');
+    };
+    viewPc.onconnectionstatechange = () => setStatus('Связь: ' + viewPc.connectionState);
+    await viewPc.setRemoteDescription(offer);
+    await viewPc.setLocalDescription(await viewPc.createAnswer());
+    await waitForIce(viewPc);
+    document.getElementById('viewOut').value = encodeSignal(viewPc.localDescription);
+    setStatus('Скопируй код ответа и отправь на камеру');
+  } catch (e) {
+    setStatus('Неверный код приглашения: ' + e.message);
+  }
+};
+
+document.getElementById('copyAns').onclick = async () => {
+  const v = document.getElementById('viewOut').value;
+  try { await navigator.clipboard.writeText(v); setStatus('Код ответа скопирован'); }
+  catch { document.getElementById('viewOut').select(); setStatus('Выдели текст и скопируй вручную'); }
+};
+
+// Сегменты по 5 секунд: каждый записывается отдельно и проигрывается сам по себе
+function startRecording(stream) {
+  recording = true;
+  const types = ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || '';
+  const opts = mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : {};
+
+  const recordSegment = () => {
+    if (!recording) return;
+    const rec = new MediaRecorder(stream, opts);
+    const parts = [];
+    const t0 = Date.now();
+    rec.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+    rec.onstop = () => {
+      if (parts.length) {
+        segs.push({ t: t0, blob: new Blob(parts, { type: rec.mimeType }) });
+        const cutoff = Date.now() - DVR_WINDOW_MS;
+        segs = segs.filter(s => s.t >= cutoff);
+      }
+      recordSegment();
+    };
+    rec.start();
+    setTimeout(() => { if (rec.state !== 'inactive') rec.stop(); }, SEG_MS);
+  };
+  recordSegment();
+}
+
+function playFromOffset(ms) {
+  if (!segs.length) return setStatus('Буфер пуст, подожди несколько секунд');
+  const target = Date.now() - ms;
+  let idx = segs.findIndex(s => s.t >= target);
+  if (idx === -1) idx = segs.length - 1;
+  playQueue = segs.slice(idx);
+  video.srcObject = null;
+  video.onended = playNext;
+  playNext();
+  setStatus('Повтор: −' + Math.round(ms / 1000) + ' с');
+}
+
+function playNext() {
+  if (!playQueue || !playQueue.length) return goLive();
+  const s = playQueue.shift();
+  video.src = URL.createObjectURL(s.blob);
+  video.playbackRate = speed;
+  video.play().catch(() => {});
+}
+
+function goLive() {
+  playQueue = null;
+  video.onended = null;
+  video.removeAttribute('src');
+  video.srcObject = viewStream;
+  video.muted = false;
+  video.play().catch(() => {});
+  offsetMs = 0;
+  setStatus('В эфире ●');
+}
+
+document.getElementById('back10').onclick = () => {
+  offsetMs = Math.min(offsetMs + 10000, DVR_WINDOW_MS);
+  playFromOffset(offsetMs);
+};
+document.getElementById('fwd10').onclick = () => {
+  offsetMs = Math.max(offsetMs - 10000, 0);
+  if (offsetMs === 0) goLive(); else playFromOffset(offsetMs);
+};
+document.getElementById('pause').onclick = () => {
+  video.paused ? video.play() : video.pause();
+};
+document.getElementById('speed').onclick = () => {
+  const steps = [1, 0.5, 2, 0.25];
+  speed = steps[(steps.indexOf(speed) + 1) % steps.length];
+  video.playbackRate = speed;
+  document.getElementById('speed').textContent = speed + 'x';
+};
+document.getElementById('live').onclick = goLive;
+
+// ================== РЕЖИМЫ ==================
+function showMode(mode) {
+  document.getElementById('mainBtns').classList.add('hidden');
+  document.getElementById('camUI').classList.toggle('hidden', mode !== 'cam');
+  document.getElementById('viewUI').classList.toggle('hidden', mode !== 'view');
+}
+document.getElementById('modeCam').onclick = () => { showMode('cam'); setStatus('Нажми «Старт камеры»'); };
+document.getElementById('modeView').onclick = () => { showMode('view'); setStatus('Вставь код приглашения'); };
+</script>
+</body>
+</html>
