@@ -8,7 +8,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: #000; color: #fff; font-family: -apple-system, sans-serif; }
   #status { position: fixed; top: 0; left: 0; right: 0; padding: 10px 12px; padding-top: calc(10px + env(safe-area-inset-top)); background: #1a1a1a; color: #ffd54a; font-size: 15px; z-index: 5; word-break: break-word; }
-  #panel { padding: 56px 12px 12px; max-height: 100vh; overflow-y: auto; }
+  #panel { position: relative; z-index: 2; padding: 56px 12px 12px; max-height: 100vh; overflow-y: auto; }
   video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; z-index: 1; }
   button, textarea { font-size: 16px; padding: 12px; margin: 4px 0 10px; width: 100%; border-radius: 8px; border: none; }
   button { background: #2a6cf0; color: #fff; }
